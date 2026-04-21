@@ -1,0 +1,558 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { AlertTriangle, Phone, Clock, ChevronDown, ChevronUp, Printer, FileText } from 'lucide-react';
+
+const NEWS2_RANGES = {
+  respRate: [
+    { min: -Infinity, max: 8, score: 3 },
+    { min: 9, max: 11, score: 1 },
+    { min: 12, max: 20, score: 0 },
+    { min: 21, max: 24, score: 2 },
+    { min: 25, max: Infinity, score: 3 },
+  ],
+  spo2: [
+    { min: -Infinity, max: 91, score: 3 },
+    { min: 92, max: 93, score: 2 },
+    { min: 94, max: 95, score: 1 },
+    { min: 96, max: Infinity, score: 0 },
+  ],
+  sysBP: [
+    { min: -Infinity, max: 90, score: 3 },
+    { min: 91, max: 100, score: 2 },
+    { min: 101, max: 110, score: 1 },
+    { min: 111, max: 219, score: 0 },
+    { min: 220, max: Infinity, score: 3 },
+  ],
+  heartRate: [
+    { min: -Infinity, max: 40, score: 3 },
+    { min: 41, max: 50, score: 1 },
+    { min: 51, max: 90, score: 0 },
+    { min: 91, max: 110, score: 1 },
+    { min: 111, max: 130, score: 2 },
+    { min: 131, max: Infinity, score: 3 },
+  ],
+  temp: [
+    { min: -Infinity, max: 35.0, score: 3 },
+    { min: 35.1, max: 36.0, score: 1 },
+    { min: 36.1, max: 38.0, score: 0 },
+    { min: 38.1, max: 39.0, score: 1 },
+    { min: 39.1, max: Infinity, score: 2 },
+  ],
+};
+
+function getScore(ranges, value) {
+  if (value === '' || value === null || isNaN(value)) return null;
+  const v = parseFloat(value);
+  for (const r of ranges) {
+    if (v >= r.min && v <= r.max) return r.score;
+  }
+  return null;
+}
+
+const avpuLabels = { A: 'Alert', V: 'Reageert op spraak', P: 'Reageert op pijn', U: 'Niet aanspreekbaar' };
+
+export default function TriageForm() {
+  const [patient, setPatient] = useState({ name: '', bsn: '', dob: '', date: '' });
+  const [vitals, setVitals] = useState({
+    respRate: '', spo2: '', o2: '', sysBP: '', diaBP: '', heartRate: '', avpu: '', temp: '',
+  });
+  const [airway, setAirway] = useState('');
+  const [observations, setObservations] = useState([]);
+  const [extraNotes, setExtraNotes] = useState('');
+  const [showObs, setShowObs] = useState(false);
+  const [staffName, setStaffName] = useState('');
+  const [staffRole, setStaffRole] = useState('');
+  const [showExportModal, setShowExportModal] = useState(false);
+
+  const obsOptions = [
+    'Stridor', 'Piepen/wheezing', 'Reutelen', 'Snurken',
+    'Bleek', 'Cyanotisch', 'Grauw', 'Koud/klam',
+    'Zwelling', 'Open wond', 'Bloeding', 'Huiduitslag', 'Oedeem',
+  ];
+
+  const toggleObs = (o) => {
+    setObservations((prev) => prev.includes(o) ? prev.filter((x) => x !== o) : [...prev, o]);
+  };
+
+  const news2 = useMemo(() => {
+    const scores = {};
+    scores.respRate = getScore(NEWS2_RANGES.respRate, vitals.respRate);
+    scores.spo2 = getScore(NEWS2_RANGES.spo2, vitals.spo2);
+    scores.o2 = vitals.o2 === 'ja' ? 2 : vitals.o2 === 'nee' ? 0 : null;
+    scores.sysBP = getScore(NEWS2_RANGES.sysBP, vitals.sysBP);
+    scores.heartRate = getScore(NEWS2_RANGES.heartRate, vitals.heartRate);
+    scores.avpu = vitals.avpu === 'A' ? 0 : vitals.avpu !== '' ? 3 : null;
+    scores.temp = getScore(NEWS2_RANGES.temp, vitals.temp);
+    const values = Object.values(scores);
+    const allFilled = values.every((v) => v !== null);
+    const total = allFilled ? values.reduce((a, b) => a + b, 0) : null;
+    return { scores, total, allFilled };
+  }, [vitals]);
+
+  const urgency = useMemo(() => {
+    if (news2.total === null) return null;
+    if (news2.total >= 7) return { level: 'HOOG', color: 'red', action: 'Spoedbeoordeling huisarts / bel 112' };
+    if (news2.total >= 5) return { level: 'MIDDEL', color: 'amber', action: 'Direct overleg huisarts of SOG' };
+    return { level: 'LAAG', color: 'green', action: 'Overleg SOG of huisarts binnen 24 uur' };
+  }, [news2.total]);
+
+  const formatDate = (d) => {
+    if (!d) return '–';
+    const parts = d.split('-');
+    if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    return d;
+  };
+
+  const generatePDFHtml = () => {
+    const urgencyColor = urgency ? (urgency.color === 'red' ? '#dc2626' : urgency.color === 'amber' ? '#d97706' : '#16a34a') : '#6b7280';
+    const urgencyBg = urgency ? (urgency.color === 'red' ? '#fef2f2' : urgency.color === 'amber' ? '#fffbeb' : '#f0fdf4') : '#f9fafb';
+
+    const scoreRows = [
+      { label: 'Ademfrequentie', value: vitals.respRate ? `${vitals.respRate} /min` : '–', score: news2.scores.respRate },
+      { label: 'SpO₂', value: vitals.spo2 ? `${vitals.spo2}%` : '–', score: news2.scores.spo2 },
+      { label: 'Extra zuurstof', value: vitals.o2 === 'ja' ? 'Ja' : vitals.o2 === 'nee' ? 'Nee' : '–', score: news2.scores.o2 },
+      { label: 'Syst. bloeddruk', value: vitals.sysBP ? `${vitals.sysBP}${vitals.diaBP ? '/' + vitals.diaBP : ''} mmHg` : '–', score: news2.scores.sysBP },
+      { label: 'Hartfrequentie', value: vitals.heartRate ? `${vitals.heartRate} bpm` : '–', score: news2.scores.heartRate },
+      { label: 'Bewustzijn', value: vitals.avpu ? `${vitals.avpu} — ${avpuLabels[vitals.avpu] || ''}` : '–', score: news2.scores.avpu },
+      { label: 'Temperatuur', value: vitals.temp ? `${vitals.temp} °C` : '–', score: news2.scores.temp },
+    ];
+
+    const scoreColor = (s) => {
+      if (s === null) return { bg: '#f3f4f6', color: '#9ca3af' };
+      if (s === 0) return { bg: '#dcfce7', color: '#15803d' };
+      if (s <= 1) return { bg: '#fef9c3', color: '#a16207' };
+      if (s <= 2) return { bg: '#ffedd5', color: '#c2410c' };
+      return { bg: '#fee2e2', color: '#dc2626' };
+    };
+
+    return `<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<title>Sneltriage — ${patient.name || 'Cliënt'}</title>
+<style>
+  @page { size: A4; margin: 15mm; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 11px; color: #1f2937; line-height: 1.5; }
+  .page { max-width: 100%; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #2563eb; padding-bottom: 10px; margin-bottom: 16px; }
+  .header h1 { font-size: 18px; color: #1e40af; }
+  .header .sub { font-size: 9px; color: #6b7280; margin-top: 2px; }
+  .header .org { text-align: right; font-size: 9px; color: #6b7280; }
+  .patient-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8px; background: #f0f4ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 10px; margin-bottom: 14px; }
+  .patient-grid .field label { font-size: 8px; text-transform: uppercase; letter-spacing: 0.5px; color: #6b7280; font-weight: 600; }
+  .patient-grid .field .val { font-size: 11px; font-weight: 600; color: #111827; margin-top: 1px; }
+  .section { margin-bottom: 14px; }
+  .section-title { font-size: 12px; font-weight: 700; color: #1e40af; border-bottom: 1px solid #dbeafe; padding-bottom: 4px; margin-bottom: 8px; }
+  .airway-badge { display: inline-block; padding: 4px 14px; border-radius: 20px; font-weight: 700; font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; font-size: 10px; }
+  table th { background: #f8fafc; text-align: left; padding: 6px 8px; border: 1px solid #e5e7eb; font-weight: 600; color: #374151; }
+  table td { padding: 6px 8px; border: 1px solid #e5e7eb; }
+  .score-cell { text-align: center; font-weight: 700; border-radius: 4px; width: 50px; }
+  .result-box { border-radius: 8px; padding: 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .result-score { font-size: 32px; font-weight: 900; }
+  .result-label { font-size: 8px; text-transform: uppercase; letter-spacing: 0.5px; color: #6b7280; font-weight: 600; }
+  .result-badge { padding: 4px 12px; border-radius: 20px; font-weight: 700; font-size: 11px; }
+  .result-action { font-size: 11px; font-weight: 600; margin-top: 6px; }
+  .obs-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+  .obs-tag { background: #eff6ff; color: #1d4ed8; padding: 2px 10px; border-radius: 12px; font-size: 9px; font-weight: 600; border: 1px solid #bfdbfe; }
+  .notes-box { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px; padding: 8px; min-height: 30px; font-size: 10px; white-space: pre-wrap; }
+  .sign-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 8px; }
+  .sign-field label { font-size: 8px; text-transform: uppercase; letter-spacing: 0.5px; color: #6b7280; font-weight: 600; }
+  .sign-field .val { border-bottom: 1px solid #d1d5db; min-height: 20px; font-size: 11px; padding-top: 2px; }
+  .footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #e5e7eb; display: flex; justify-content: space-between; font-size: 8px; color: #9ca3af; }
+  .no-data { color: #9ca3af; font-style: italic; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="header">
+    <div>
+      <h1>Sneltriage</h1>
+      <div class="sub">ABCDE-systematiek · NEWS-2 · Document-ID: 5.21.2</div>
+    </div>
+    <div class="org">
+      <strong>Stichting Alice Woonzorg</strong><br>Thuis- & Woonzorg
+    </div>
+  </div>
+
+  <div class="patient-grid">
+    <div class="field"><label>Naam cliënt</label><div class="val">${patient.name || '<span class="no-data">–</span>'}</div></div>
+    <div class="field"><label>BSN</label><div class="val">${patient.bsn || '<span class="no-data">–</span>'}</div></div>
+    <div class="field"><label>Geboortedatum</label><div class="val">${formatDate(patient.dob)}</div></div>
+    <div class="field"><label>Datum triage</label><div class="val">${formatDate(patient.date)}</div></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">A — Luchtweg</div>
+    ${airway ? `<span class="airway-badge" style="background:${airway === 'Vrij' ? '#dcfce7;color:#15803d' : airway === 'Bedreigd' ? '#fef3c7;color:#92400e' : '#fee2e2;color:#dc2626'}">${airway}</span>` : '<span class="no-data">Niet beoordeeld</span>'}
+    ${airway === 'Bedreigd' ? '<div style="color:#dc2626;font-weight:600;margin-top:4px;font-size:10px">⚠ Luchtweg veiligstellen, overweeg 112</div>' : ''}
+    ${airway === 'Geblokkeerd' ? '<div style="color:#dc2626;font-weight:700;margin-top:4px;font-size:10px">🚨 Direct 112 bellen!</div>' : ''}
+  </div>
+
+  <div class="section">
+    <div class="section-title">Vitale waarden & NEWS-2 Score</div>
+    <table>
+      <thead><tr><th>Parameter</th><th>Gemeten waarde</th><th class="score-cell">Score</th></tr></thead>
+      <tbody>
+        ${scoreRows.map(r => {
+          const sc = scoreColor(r.score);
+          return `<tr><td>${r.label}</td><td>${r.value}</td><td class="score-cell" style="background:${sc.bg};color:${sc.color}">${r.score !== null ? r.score : '–'}</td></tr>`;
+        }).join('')}
+      </tbody>
+      <tfoot>
+        <tr style="font-weight:700;font-size:12px;">
+          <td colspan="2" style="text-align:right;padding-right:12px;">TOTAAL</td>
+          <td class="score-cell" style="background:${urgencyColor}20;color:${urgencyColor};font-size:14px;">${news2.total !== null ? news2.total : '–'}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <div class="result-box" style="background:${urgencyBg};border:2px solid ${urgencyColor}">
+    <div>
+      <div class="result-label">Urgentieclassificatie</div>
+      <div class="result-score" style="color:${urgencyColor}">${news2.total !== null ? news2.total : '–'}</div>
+    </div>
+    <div style="text-align:right">
+      ${urgency ? `<span class="result-badge" style="background:${urgencyColor}22;color:${urgencyColor};border:1px solid ${urgencyColor}">${urgency.level}</span>
+      <div class="result-action" style="color:${urgencyColor}">▸ ${urgency.action}</div>` : '<span class="no-data">Vul alle waarden in</span>'}
+    </div>
+  </div>
+
+  ${(observations.length > 0 || extraNotes) ? `
+  <div class="section">
+    <div class="section-title">Aanvullende observaties</div>
+    ${observations.length > 0 ? `<div class="obs-tags">${observations.map(o => `<span class="obs-tag">${o}</span>`).join('')}</div>` : ''}
+    ${extraNotes ? `<div class="notes-box">${extraNotes}</div>` : ''}
+  </div>` : ''}
+
+  <div class="section">
+    <div class="section-title">Ingevuld door</div>
+    <div class="sign-grid">
+      <div class="sign-field"><label>Naam</label><div class="val">${staffName || ''}</div></div>
+      <div class="sign-field"><label>Functie</label><div class="val">${staffRole || ''}</div></div>
+      <div class="sign-field"><label>Handtekening</label><div class="val"></div></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>Voortriage & Triage Checklist — Stichting Alice Woonzorg — v2 — 14-04-2026</span>
+    <span>Gegenereerd: ${new Date().toLocaleDateString('nl-NL')} ${new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}</span>
+  </div>
+</div>
+</body>
+</html>`;
+  };
+
+  const handleExport = () => {
+    try {
+      const html = generatePDFHtml();
+      const win = window.open('', '_blank');
+      if (win) {
+        win.document.write(html);
+        win.document.close();
+        setTimeout(() => { win.print(); }, 400);
+      } else {
+        setShowExportModal(true);
+      }
+    } catch (e) {
+      setShowExportModal(true);
+    }
+  };
+
+  const handleCopyHtml = () => {
+    const html = generatePDFHtml();
+    const blob = new Blob([html], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `triage-${patient.name || 'client'}-${patient.date || 'datum'}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setShowExportModal(false);
+  };
+
+  const inputClass = "border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 w-full bg-white";
+  const labelClass = "text-xs font-semibold text-gray-500 uppercase tracking-wide";
+
+  const ScoreBadge = ({ val }) => {
+    if (val === null) return <span className="text-xs text-gray-300">—</span>;
+    const bg = val === 0 ? 'bg-green-100 text-green-700' : val <= 1 ? 'bg-yellow-100 text-yellow-700' : val <= 2 ? 'bg-orange-100 text-orange-700' : 'bg-red-100 text-red-700';
+    return <span className={`text-xs font-bold rounded-full px-2 py-0.5 ${bg}`}>{val}</span>;
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 py-6 px-4">
+      <div className="max-w-2xl mx-auto space-y-5">
+        {/* Header */}
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-xl font-bold text-gray-800">Sneltriage</h1>
+            <p className="text-xs text-gray-400 mt-1">Stichting Alice Woonzorg · ABCDE + NEWS-2 · Doc 5.21.2</p>
+          </div>
+          <button onClick={handleExport}
+            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition-colors">
+            <Printer className="w-4 h-4" />
+            <span>Exporteer PDF</span>
+          </button>
+        </div>
+
+        {/* Patient */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 sm:col-span-1">
+              <label className={labelClass}>Naam cliënt</label>
+              <input className={inputClass} placeholder="Voor- en achternaam" value={patient.name} onChange={(e) => setPatient({ ...patient, name: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelClass}>BSN</label>
+              <input className={inputClass} placeholder="123456789" value={patient.bsn} onChange={(e) => setPatient({ ...patient, bsn: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelClass}>Geboortedatum</label>
+              <input type="date" className={inputClass} value={patient.dob} onChange={(e) => setPatient({ ...patient, dob: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelClass}>Datum triage</label>
+              <input type="date" className={inputClass} value={patient.date} onChange={(e) => setPatient({ ...patient, date: e.target.value })} />
+            </div>
+          </div>
+        </div>
+
+        {/* A — Airway */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+          <h2 className="font-bold text-sm text-blue-700 mb-3">A — Luchtweg</h2>
+          <div className="flex gap-2 flex-wrap">
+            {['Vrij', 'Bedreigd', 'Geblokkeerd'].map((opt) => (
+              <button key={opt} onClick={() => setAirway(opt)}
+                className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${airway === opt
+                  ? opt === 'Vrij' ? 'bg-green-100 border-green-400 text-green-800'
+                    : opt === 'Bedreigd' ? 'bg-amber-100 border-amber-400 text-amber-800'
+                    : 'bg-red-100 border-red-400 text-red-800'
+                  : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'}`}>
+                {opt}
+              </button>
+            ))}
+          </div>
+          {(airway === 'Bedreigd' || airway === 'Geblokkeerd') && (
+            <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 font-medium flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+              {airway === 'Geblokkeerd' ? 'Direct 112 bellen!' : 'Luchtweg veiligstellen, overweeg 112'}
+            </div>
+          )}
+        </div>
+
+        {/* Vitale waarden */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+          <h2 className="font-bold text-sm text-blue-700 mb-1">Vitale waarden</h2>
+          <p className="text-xs text-gray-400 mb-4">NEWS-2 wordt automatisch berekend</p>
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className={labelClass}>Ademfreq. (/min)</label>
+                <div className="flex items-center gap-2">
+                  <input type="number" className={inputClass} placeholder="12-20" value={vitals.respRate}
+                    onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} />
+                  <ScoreBadge val={news2.scores.respRate} />
+                </div>
+              </div>
+              <div>
+                <label className={labelClass}>SpO₂ (%)</label>
+                <div className="flex items-center gap-2">
+                  <input type="number" className={inputClass} placeholder="96" value={vitals.spo2}
+                    onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} />
+                  <ScoreBadge val={news2.scores.spo2} />
+                </div>
+              </div>
+              <div>
+                <label className={labelClass}>Extra O₂?</label>
+                <div className="flex items-center gap-2">
+                  <select className={inputClass} value={vitals.o2} onChange={(e) => setVitals({ ...vitals, o2: e.target.value })}>
+                    <option value="">—</option>
+                    <option value="nee">Nee</option>
+                    <option value="ja">Ja</option>
+                  </select>
+                  <ScoreBadge val={news2.scores.o2} />
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className={labelClass}>Syst. bloeddruk</label>
+                <div className="flex items-center gap-2">
+                  <input type="number" className={inputClass} placeholder="120" value={vitals.sysBP}
+                    onChange={(e) => setVitals({ ...vitals, sysBP: e.target.value })} />
+                  <ScoreBadge val={news2.scores.sysBP} />
+                </div>
+              </div>
+              <div>
+                <label className={labelClass}>Diast. bloeddruk</label>
+                <input type="number" className={inputClass} placeholder="80" value={vitals.diaBP}
+                  onChange={(e) => setVitals({ ...vitals, diaBP: e.target.value })} />
+              </div>
+              <div>
+                <label className={labelClass}>Hartfreq. (bpm)</label>
+                <div className="flex items-center gap-2">
+                  <input type="number" className={inputClass} placeholder="70" value={vitals.heartRate}
+                    onChange={(e) => setVitals({ ...vitals, heartRate: e.target.value })} />
+                  <ScoreBadge val={news2.scores.heartRate} />
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelClass}>Bewustzijn (AVPU)</label>
+                <div className="flex items-center gap-2">
+                  <select className={inputClass} value={vitals.avpu} onChange={(e) => setVitals({ ...vitals, avpu: e.target.value })}>
+                    <option value="">—</option>
+                    <option value="A">A — Alert</option>
+                    <option value="V">V — Reageert op spraak</option>
+                    <option value="P">P — Reageert op pijn</option>
+                    <option value="U">U — Niet aanspreekbaar</option>
+                  </select>
+                  <ScoreBadge val={news2.scores.avpu} />
+                </div>
+              </div>
+              <div>
+                <label className={labelClass}>Temperatuur (°C)</label>
+                <div className="flex items-center gap-2">
+                  <input type="number" step="0.1" className={inputClass} placeholder="37.0" value={vitals.temp}
+                    onChange={(e) => setVitals({ ...vitals, temp: e.target.value })} />
+                  <ScoreBadge val={news2.scores.temp} />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* NEWS-2 Resultaat */}
+        <div className={`rounded-xl shadow-sm border-2 p-5 transition-colors ${
+          urgency === null ? 'bg-gray-50 border-gray-200'
+            : urgency.color === 'red' ? 'bg-red-50 border-red-400'
+            : urgency.color === 'amber' ? 'bg-amber-50 border-amber-400'
+            : 'bg-green-50 border-green-400'
+        }`}>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">NEWS-2 Totaal</p>
+              <p className="text-4xl font-black mt-1">{news2.total !== null ? news2.total : '–'}</p>
+            </div>
+            {urgency && (
+              <div className="text-right">
+                <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-bold ${
+                  urgency.color === 'red' ? 'bg-red-200 text-red-800'
+                    : urgency.color === 'amber' ? 'bg-amber-200 text-amber-800'
+                    : 'bg-green-200 text-green-800'
+                }`}>
+                  {urgency.color === 'red' && <Phone className="w-4 h-4" />}
+                  {urgency.color === 'amber' && <AlertTriangle className="w-4 h-4" />}
+                  {urgency.color === 'green' && <Clock className="w-4 h-4" />}
+                  {urgency.level}
+                </div>
+              </div>
+            )}
+          </div>
+          {urgency && (
+            <div className={`mt-3 pt-3 border-t text-sm font-semibold ${
+              urgency.color === 'red' ? 'border-red-200 text-red-800'
+                : urgency.color === 'amber' ? 'border-amber-200 text-amber-800'
+                : 'border-green-200 text-green-800'
+            }`}>
+              ▸ {urgency.action}
+            </div>
+          )}
+          {!news2.allFilled && (
+            <p className="text-xs text-gray-400 mt-2">Vul alle vitale waarden in voor automatische berekening</p>
+          )}
+        </div>
+
+        {/* Observaties (inklapbaar) */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200">
+          <button onClick={() => setShowObs(!showObs)} className="w-full flex items-center justify-between p-4 text-left">
+            <div>
+              <h2 className="font-bold text-sm text-gray-700">Aanvullende observaties</h2>
+              {observations.length > 0 && (
+                <p className="text-xs text-gray-400 mt-0.5">{observations.join(', ')}</p>
+              )}
+            </div>
+            {showObs ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
+          </button>
+          {showObs && (
+            <div className="px-4 pb-4 space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {obsOptions.map((o) => (
+                  <button key={o} onClick={() => toggleObs(o)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                      observations.includes(o) ? 'bg-blue-100 border-blue-300 text-blue-700' : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'
+                    }`}>
+                    {o}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className={labelClass}>Overige bijzonderheden</label>
+                <textarea rows={2} className={`${inputClass} mt-1`} placeholder="Vrije tekst..." value={extraNotes}
+                  onChange={(e) => setExtraNotes(e.target.value)} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Ondertekening */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+          <h2 className="font-bold text-sm text-gray-700 mb-3">Ingevuld door</h2>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelClass}>Naam</label>
+              <input className={inputClass} placeholder="Naam medewerker" value={staffName} onChange={(e) => setStaffName(e.target.value)} />
+            </div>
+            <div>
+              <label className={labelClass}>Functie</label>
+              <input className={inputClass} placeholder="Verpleegkundige / Verzorgende" value={staffRole} onChange={(e) => setStaffRole(e.target.value)} />
+            </div>
+          </div>
+        </div>
+
+        {/* Export knop onderaan */}
+        <div className="flex gap-3">
+          <button onClick={handleExport}
+            className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-xl text-sm font-semibold shadow-sm transition-colors">
+            <Printer className="w-4 h-4" />
+            Opslaan als PDF / Printen
+          </button>
+          <button onClick={handleCopyHtml}
+            className="flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-3 rounded-xl text-sm font-semibold transition-colors border border-gray-200">
+            <FileText className="w-4 h-4" />
+            Download HTML
+          </button>
+        </div>
+
+        <p className="text-center text-xs text-gray-300 pb-4">Stichting Alice Woonzorg · v2 · 14-04-2026</p>
+      </div>
+
+      {/* Fallback modal */}
+      {showExportModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6">
+            <h3 className="font-bold text-gray-800 mb-2">PDF exporteren</h3>
+            <p className="text-sm text-gray-600 mb-4">
+              Pop-ups worden geblokkeerd in deze omgeving. Je kunt het formulier als HTML-bestand downloaden en dat openen in je browser om het als PDF op te slaan via Afdrukken → Opslaan als PDF.
+            </p>
+            <div className="flex gap-3">
+              <button onClick={handleCopyHtml}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors">
+                Download HTML
+              </button>
+              <button onClick={() => setShowExportModal(false)}
+                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-500 hover:bg-gray-100 transition-colors">
+                Sluiten
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
